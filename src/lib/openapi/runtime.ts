@@ -56,6 +56,8 @@ export class OpenApiRuntime {
     private timer: ioBroker.Timeout | undefined;
     private discoveryAt = 0;
     private retryDelay = 60_000;
+    /** A complete read permits one login attempt if the session is lost. */
+    private canRecoverSession = false;
 
     /**
      * Initializes this connection component.
@@ -245,7 +247,13 @@ export class OpenApiRuntime {
         if (this.stopped) {
             return;
         }
-        this.client = new this.Client({ credentials, budget, clock: this.clock, fetch: this.options.fetch });
+        this.client = new this.Client({
+            credentials,
+            budget,
+            clock: this.clock,
+            fetch: this.options.fetch,
+            onRenewed: () => this.adapter.log.info('Open API: SESSION_RENEWED'),
+        });
         await this.authenticate();
     }
 
@@ -259,7 +267,9 @@ export class OpenApiRuntime {
             return this.status;
         }
         this.busy = true;
+        this.canRecoverSession = false;
         this.adapter.clearTimeout(this.timer);
+        this.timer = undefined;
         try {
             await this.setStatus('CONNECTING');
             await this.client.authenticate(challenge);
@@ -314,6 +324,7 @@ export class OpenApiRuntime {
             await this.state('info.quotaRemaining', this.client.budget.snapshot().remaining, 'number', 'value');
             await this.setStatus('CONNECTED');
             this.retryDelay = 60_000;
+            this.canRecoverSession = true;
         }
     }
 
@@ -371,6 +382,23 @@ export class OpenApiRuntime {
         await this.setStatus(code);
         this.adapter.log.warn(`Open API: ${code}`);
         if (this.stopped) {
+            return;
+        }
+        if (code === 'AUTH_REQUIRED' && this.canRecoverSession && this.client) {
+            this.canRecoverSession = false;
+            const pending = this.adapter.setTimeout(() => {
+                if (this.timer !== pending || this.stopped || this.status !== 'AUTH_REQUIRED') {
+                    return;
+                }
+                void this.authenticate()
+                    .then(status => {
+                        if (!this.stopped && status === 'CONNECTED') {
+                            this.adapter.log.info('Open API: SESSION_RECOVERED');
+                        }
+                    })
+                    .catch(() => this.adapter.log.warn('Open API: AUTH_ERROR'));
+            }, 60_000);
+            this.timer = pending;
             return;
         }
         // Rejected credentials and challenges need explicit user action, not retry loops.
