@@ -255,6 +255,103 @@ describe('independent Open API runtime', () => {
         sinon.assert.calledOnceWithExactly(adapter.log.info, 'Open API: SESSION_RECOVERED');
         assert.equal(runtime.timer.ms, 180000);
     });
+    for (const code of ['NETWORK_ERROR', 'HTTP_ERROR']) {
+        it('repeats the recovery login with a growing delay on ' + code, async () => {
+            await start();
+            const c = instances[0];
+            c.deviceData.onSecondCall().rejects(new OpenApiError('AUTH_REQUIRED'));
+            c.authenticate.rejects(new OpenApiError(code));
+            await runtime.refresh();
+            await fireRecovery();
+            for (const delay of [60000, 120000, 240000, 480000, 600000, 600000]) {
+                assert.equal(runtime.status, code);
+                assert.equal(runtime.timer.ms, delay);
+                runtime.timer.callback();
+                await new Promise(resolve => setImmediate(resolve));
+            }
+            sinon.assert.notCalled(adapter.log.info);
+            c.authenticate.resolves();
+            runtime.timer.callback();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(runtime.status, 'CONNECTED');
+            sinon.assert.calledOnceWithExactly(adapter.log.info, 'Open API: SESSION_RECOVERED');
+            assert.equal(runtime.timer.ms, 180000);
+        });
+    }
+    it('stops repeating the recovery login when StarLine rejects it', async () => {
+        await start();
+        const c = instances[0];
+        c.deviceData.onSecondCall().rejects(new OpenApiError('AUTH_REQUIRED'));
+        c.authenticate.onSecondCall().rejects(new OpenApiError('NETWORK_ERROR'));
+        c.authenticate.onThirdCall().rejects(new OpenApiError('USER_AUTH_FAILED'));
+        await runtime.refresh();
+        await fireRecovery();
+        await fireRecovery();
+        assert.equal(runtime.status, 'USER_AUTH_FAILED');
+        assert.equal(runtime.timer, undefined);
+        sinon.assert.calledThrice(c.authenticate);
+    });
+    it('continues the recovery after a rate limit and a network failure', async () => {
+        await start();
+        const c = instances[0];
+        c.deviceData.onSecondCall().rejects(new OpenApiError('AUTH_REQUIRED'));
+        c.cookie = '';
+        c.authenticate.onSecondCall().rejects(new OpenApiError('RATE_LIMITED'));
+        c.authenticate.onThirdCall().rejects(new OpenApiError('NETWORK_ERROR'));
+        await runtime.refresh();
+        await fireRecovery();
+        assert.equal(runtime.status, 'RATE_LIMITED');
+        await fireRecovery();
+        assert.equal(runtime.status, 'NETWORK_ERROR');
+        await fireRecovery();
+        assert.equal(runtime.status, 'CONNECTED');
+    });
+    it('does not log in again when only the read after the recovery login fails', async () => {
+        await start();
+        const c = instances[0];
+        c.deviceData.onSecondCall().rejects(new OpenApiError('AUTH_REQUIRED'));
+        c.deviceData.onThirdCall().rejects(new OpenApiError('NETWORK_ERROR'));
+        await runtime.refresh();
+        await fireRecovery();
+        assert.equal(runtime.status, 'NETWORK_ERROR');
+        await fireRecovery();
+        assert.equal(runtime.status, 'CONNECTED');
+        sinon.assert.calledTwice(c.authenticate);
+    });
+    for (const code of ['NETWORK_ERROR', 'HTTP_ERROR']) {
+        it('repeats the login at the start on ' + code, async () => {
+            Client = class extends Client {
+                constructor(options) {
+                    super(options);
+                    this.cookie = '';
+                    this.authenticate.onFirstCall().rejects(new OpenApiError(code));
+                    this.authenticate.onSecondCall().rejects(new OpenApiError(code));
+                }
+            };
+            await start();
+            const c = instances[0];
+            assert.equal(runtime.status, code);
+            await fireRecovery();
+            assert.equal(runtime.status, code);
+            assert.equal(runtime.timer.ms, 120000);
+            sinon.assert.notCalled(adapter.log.info);
+            runtime.timer.callback();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(runtime.status, 'CONNECTED');
+            assert.equal(runtime.timer.ms, 180000);
+            sinon.assert.calledThrice(c.authenticate);
+            sinon.assert.calledOnceWithExactly(adapter.log.info, 'Open API: SESSION_RECOVERED');
+        });
+    }
+    it('does not repeat a manual login without an answer', async () => {
+        await start();
+        const c = instances[0];
+        c.cookie = '';
+        c.authenticate.onSecondCall().rejects(new OpenApiError('NETWORK_ERROR'));
+        await runtime.authenticate({ mfaCode: '1234' });
+        assert.equal(runtime.status, 'NETWORK_ERROR');
+        assert.equal(runtime.timer, undefined);
+    });
     it('never retries a rejected initial login', async () => {
         Client = class extends Client {
             constructor(options) {
