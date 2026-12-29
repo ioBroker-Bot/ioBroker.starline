@@ -54,7 +54,7 @@ Vehicle states keep their IDs. The adapter translates recognized default names a
     Placeholder for the next version (at the beginning of the line):
     ### **WORK IN PROGRESS**
 -->
-### **WORK IN PROGRESS**
+### 2.1.0 (2026-12-29)
 - (tglynx) Retry OpenAPI login once after session loss and log successful renewal or recovery.
 - (GermanBluefox) Adapter requires node.js >= 22.22.2 now
 - (tglynx) Localize Web and OpenAPI state names while preserving custom names and state IDs.
@@ -86,9 +86,6 @@ Vehicle states keep their IDs. The adapter translates recognized default names a
 ### 1.1.2
 * (instalator) fixed objects
 * (instalator) fixed interval
-
-### 1.1.1
-* (instalator) fixed send command
 
 [Older changelogs can be found there](CHANGELOG_OLD.md)
 
